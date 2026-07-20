@@ -26,7 +26,8 @@ const createNotification = async (userId: number, type: string, message: string)
 
 /**
  * Tạo thông báo cho tất cả admin/staff
- * Mỗi admin/staff nhận 1 bản ghi riêng trong DB + realtime socket event
+ * Dùng createMany thay vì N lần create riêng lẻ → giảm N-1 DB round-trips.
+ * Socket emit vẫn phát cho từng user để đảm bảo notification ID chính xác.
  * @param excludeUserId - Loại trừ admin đang thao tác (tránh self-notification)
  */
 const createAdminNotification = async (type: string, message: string, excludeUserId?: number) => {
@@ -45,10 +46,33 @@ const createAdminNotification = async (type: string, message: string, excludeUse
 
   if (targetAdmins.length === 0) return
 
-  // Tạo notification + emit theo từng admin để payload luôn có ID thật.
-  await Promise.allSettled(
-    targetAdmins.map(admin => createNotification(admin.id, type, message))
-  )
+  const createdNotifications = await prisma.notification.createManyAndReturn({
+    data: targetAdmins.map(admin => ({
+      userId: admin.id,
+      type,
+      message,
+      isRead: false
+    })),
+    select: {
+      id: true,
+      userId: true,
+      type: true,
+      message: true,
+      isRead: true,
+      createdAt: true
+    }
+  })
+
+  // Emit realtime socket event từng admin với notification ID chính xác
+  for (const notification of createdNotifications) {
+    emitToUser(notification.userId, SOCKET_EVENTS.NOTIFICATION_NEW, {
+      id: notification.id,
+      type,
+      message,
+      isRead: false,
+      createdAt: notification.createdAt
+    })
+  }
 }
 
 /**
