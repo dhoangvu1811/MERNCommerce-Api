@@ -79,6 +79,7 @@ describe('productService.update (P1 - Admin Product CRUD)', () => {
 
     const result = await productService.update('99', updateData as any)
 
+    expect(result.id).toBe(99)
     expect(productModel.update).toHaveBeenCalledWith(99, expect.objectContaining({ name: 'Updated Product' }))
     expect(productModel.syncImages).toHaveBeenCalledWith(99, ['new1.jpg'])
     expect(recommenderService.requestReindex).toHaveBeenCalledTimes(1)
@@ -94,7 +95,7 @@ describe('productService.update (P1 - Admin Product CRUD)', () => {
 describe('productService.deleteProduct (P1 - Admin Product CRUD)', () => {
   test('PRD-DEL-HP-001 should delete product and trigger reindex', async () => {
     vi.spyOn(productModel, 'findOneById').mockResolvedValue({ id: 99 } as any)
-    vi.spyOn(productModel, 'deleteOneById').mockResolvedValue(true)
+    vi.spyOn(productModel, 'deleteOneById').mockResolvedValue({ id: 99 } as any)
     vi.spyOn(recommenderService, 'requestReindex').mockImplementation(() => {})
     vi.spyOn(embeddingService, 'requestEmbeddingReindex').mockImplementation(() => {})
 

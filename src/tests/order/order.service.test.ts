@@ -540,11 +540,13 @@ describe('orderService.updateStatus (P1)', () => {
 
     vi.spyOn(orderModel, 'findOneById').mockImplementation(async () => {
       findCall += 1
+
       return findCall === 1 ? initialOrder : updatedOrder
     })
 
     vi.spyOn(orderModel, 'update').mockImplementation(async (id, data) => {
       orderUpdateInput = { id, data }
+
       return updatedOrder as any
     })
 

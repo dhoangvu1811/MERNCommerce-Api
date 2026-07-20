@@ -6,7 +6,7 @@ import globals from 'globals'
 export default [
   // Cấu hình chung
   {
-    ignores: ['node_modules/', 'dist/', 'build/', '*.min.js', 'coverage/']
+    ignores: ['node_modules/', 'dist/', 'build/', 'src/generated/', '*.min.js', 'coverage/']
   },
 
   // Cấu hình cho JavaScript files (trong giai đoạn chuyển đổi)
