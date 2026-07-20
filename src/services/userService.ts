@@ -19,6 +19,7 @@ import { WEBSITE_DOMAIN } from '~/utils/constants.js'
 import { v4 as uuidv4 } from 'uuid'
 import ms from 'ms'
 import { env } from '~/config/environment.js'
+import { invalidateUserSessionsCache, invalidateUserStatusCache } from '~/middlewares/authMiddleware.js'
 import type {
   UserRole,
   RegisterInput,
@@ -380,6 +381,7 @@ const updatePassword = async (userId: string, passwordData: UpdatePasswordInput)
 
     // Revoke all sessions (force re-login with new password)
     await sessionModel.revokeAllUserSessions(userIdNum)
+    invalidateUserSessionsCache(userId)
 
     return { message: 'Cập nhật mật khẩu thành công' }
   } catch (error) {
@@ -487,15 +489,16 @@ const getUserOverviewStats = async (): Promise<UserOverviewStats> => {
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
 
-    const [totalUsers, activeUsers, inactiveUsers, totalSessions, newUsersToday, newUsersThisMonth] =
-      await Promise.all([
+    const [totalUsers, activeUsers, inactiveUsers, totalSessions, newUsersToday, newUsersThisMonth] = await Promise.all(
+      [
         prisma.user.count(),
         prisma.user.count({ where: { status: UserStatus.active } }),
         prisma.user.count({ where: { status: UserStatus.inactive } }),
         prisma.session.count(),
         prisma.user.count({ where: { createdAt: { gte: startOfToday } } }),
         prisma.user.count({ where: { createdAt: { gte: startOfMonth } } })
-      ])
+      ]
+    )
 
     return {
       totalUsers,
@@ -561,6 +564,7 @@ const updateUserByAdmin = async (userId: string, updateData: UpdateUserByAdminIn
     }
 
     const updatedUser = await userModel.update(userIdNum, prismaUpdateData)
+    invalidateUserStatusCache(userId)
 
     // Revoke all sessions if role or status changed to inactive
     if (
@@ -568,6 +572,7 @@ const updateUserByAdmin = async (userId: string, updateData: UpdateUserByAdminIn
       (prismaUpdateData.status && prismaUpdateData.status !== UserStatus.active)
     ) {
       await sessionModel.revokeAllUserSessions(userIdNum)
+      invalidateUserSessionsCache(userId)
     }
 
     const { password: _password, ...userResponse } = updatedUser || {}
@@ -767,6 +772,8 @@ const deactivateUser = async (userId: string): Promise<UserResponseType> => {
 
     // Revoke all sessions immediately
     await sessionModel.revokeAllUserSessions(userIdNum)
+    invalidateUserSessionsCache(userId)
+    invalidateUserStatusCache(userId)
 
     const { password: _password, ...userResponse } = deactivatedUser
 
@@ -1007,6 +1014,7 @@ const resetPassword = async (resetData: ResetPasswordInput): Promise<ResetPasswo
 
     // Thu hồi toàn bộ sessions cũ sau khi reset password
     await sessionModel.revokeAllUserSessions(user.id)
+    invalidateUserSessionsCache(String(user.id))
 
     return {
       message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.'
@@ -1061,6 +1069,7 @@ const changeUserRole = async (
 
   // Revoke all sessions to enforce new role immediately
   await sessionModel.revokeAllUserSessions(targetId)
+  invalidateUserSessionsCache(String(targetId))
 
   return {
     user: updatedUser as UserResponseType,

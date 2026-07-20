@@ -12,6 +12,79 @@ import { sessionModel } from '~/models/sessionModel.js'
 import type { AccessTokenPayload } from '~/types/jwt.types.js'
 
 /**
+ * In-memory LRU cache cho session lookups.
+ * Giảm số lần query DB cho verifySession — mỗi session hợp lệ
+ * được cache tối đa SESSION_CACHE_TTL_MS, sau đó phải re-validate từ DB.
+ */
+const SESSION_CACHE_MAX = 500
+const SESSION_CACHE_TTL_MS = 60_000 // 60 giây
+
+interface SessionCacheEntry {
+  userId: string
+  cachedAt: number
+}
+
+const sessionCache = new Map<string, SessionCacheEntry>()
+
+const getCachedSessionUserId = (sessionId: string): string | undefined => {
+  const cached = sessionCache.get(sessionId)
+  if (!cached) return undefined
+
+  if (Date.now() - cached.cachedAt >= SESSION_CACHE_TTL_MS) {
+    sessionCache.delete(sessionId)
+
+    return undefined
+  }
+
+  // Refresh insertion order so eviction follows actual recent use.
+  sessionCache.delete(sessionId)
+  sessionCache.set(sessionId, cached)
+
+  return cached.userId
+}
+
+const cacheSession = (sessionId: string, userId: string): void => {
+  sessionCache.set(sessionId, { userId, cachedAt: Date.now() })
+  pruneSessionCache()
+}
+
+/**
+ * Xoá entry quá hạn và giới hạn size cache.
+ * Gọi best-effort, không chặn request pipeline.
+ */
+const pruneSessionCache = (): void => {
+  const now = Date.now()
+  for (const [key, entry] of sessionCache) {
+    if (now - entry.cachedAt > SESSION_CACHE_TTL_MS) {
+      sessionCache.delete(key)
+    }
+  }
+  // Nếu vẫn quá size, xoá entry cũ nhất (FIFO — Map giữ insertion order)
+  if (sessionCache.size > SESSION_CACHE_MAX) {
+    const deleteCount = sessionCache.size - SESSION_CACHE_MAX
+    const iter = sessionCache.keys()
+    for (let i = 0; i < deleteCount; i++) {
+      const key = iter.next().value
+      if (key !== undefined) sessionCache.delete(key)
+    }
+  }
+}
+
+/**
+ * Invalidate session cache khi session bị revoke (logout/kick)
+ * Gọi từ userService.logout() hoặc bất kỳ nơi nào xoá session.
+ */
+export const invalidateSessionCache = (sessionId: string): void => {
+  sessionCache.delete(sessionId)
+}
+
+export const invalidateUserSessionsCache = (userId: string): void => {
+  for (const [sessionId, entry] of sessionCache) {
+    if (entry.userId === userId) sessionCache.delete(sessionId)
+  }
+}
+
+/**
  * Middleware xác thực access token
  * Giải mã token và lưu thông tin vào req.jwtDecoded
  * Hỗ trợ lấy token từ cookie hoặc header Authorization
@@ -71,12 +144,26 @@ const verifyOptionalToken = async (req: Request, _res: Response, next: NextFunct
 
     // Với route public, nếu session không còn active thì degrade về guest.
     if (decoded.sessionId) {
-      const activeSession = await sessionModel.findBySessionId(decoded.sessionId)
-      if (!activeSession || String(activeSession.userId) !== decoded._id) {
+      const cachedUserId = getCachedSessionUserId(decoded.sessionId)
+      if (cachedUserId && cachedUserId !== decoded._id) {
+        invalidateSessionCache(decoded.sessionId)
         req.jwtDecoded = undefined
         next()
 
         return
+      }
+
+      if (!cachedUserId) {
+        const activeSession = await sessionModel.findBySessionId(decoded.sessionId)
+        if (!activeSession || String(activeSession.userId) !== decoded._id) {
+          invalidateSessionCache(decoded.sessionId)
+          req.jwtDecoded = undefined
+          next()
+
+          return
+        }
+
+        cacheSession(decoded.sessionId, String(activeSession.userId))
       }
     }
 
@@ -131,6 +218,13 @@ const verifyUserOwnership = async (req: Request, _res: Response, next: NextFunct
 
 import { UserStatus } from '@prisma/client'
 
+const USER_STATUS_CACHE_TTL_MS = 60_000
+const userStatusCache = new Map<string, { status: UserStatus | null; cachedAt: number }>()
+
+export const invalidateUserStatusCache = (userId: string): void => {
+  userStatusCache.delete(userId)
+}
+
 /**
  * Middleware kiểm tra tài khoản có đang hoạt động
  * Yêu cầu đã qua verifyToken
@@ -143,11 +237,24 @@ const verifyActiveUser = async (req: Request, _res: Response, next: NextFunction
       throw new ApiError(StatusCodes.UNAUTHORIZED, 'Vui lòng đăng nhập')
     }
 
-    // Kiểm tra trạng thái active của user
-    const user = await userModel.findOneById(parseInt(userId, 10))
-    if (!user) {
-      throw new ApiError(StatusCodes.NOT_FOUND, 'Tài khoản không tồn tại. Vui lòng đăng ký tài khoản mới.')
+    const cached = userStatusCache.get(userId)
+    if (cached && Date.now() - cached.cachedAt < USER_STATUS_CACHE_TTL_MS) {
+      if (cached.status !== UserStatus.active) {
+        throw new ApiError(
+          StatusCodes.FORBIDDEN,
+          'Tài khoản chưa được kích hoạt hoặc đã bị khóa. Vui lòng liên hệ admin để biết thêm chi tiết.'
+        )
+      }
+
+      next()
+
+      return
     }
+
+    const user = await userModel.findOneById(parseInt(userId, 10))
+    if (!user) throw new ApiError(StatusCodes.NOT_FOUND, 'Tài khoản không tồn tại. Vui lòng đăng ký tài khoản mới.')
+
+    userStatusCache.set(userId, { status: user.status, cachedAt: Date.now() })
 
     if (user.status !== UserStatus.active) {
       throw new ApiError(
@@ -165,6 +272,7 @@ const verifyActiveUser = async (req: Request, _res: Response, next: NextFunction
 /**
  * Middleware kiểm tra session hợp lệ
  * Yêu cầu đã qua verifyToken
+ * Kết quả session lookup được cache trong memory 60 giây để giảm load Neon DB.
  */
 const verifySession = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -177,10 +285,22 @@ const verifySession = async (req: Request, _res: Response, next: NextFunction): 
       return
     }
 
-    // Kiểm tra session có còn active không
+    const cachedUserId = getCachedSessionUserId(sessionId)
+    if (cachedUserId) {
+      if (cachedUserId !== req.jwtDecoded?._id) {
+        throw new ApiError(StatusCodes.UNAUTHORIZED, 'Phiên đăng nhập không hợp lệ')
+      }
+      next()
+
+      return
+    }
+
+    // Cache miss hoặc hết hạn → query DB
     const activeSession = await sessionModel.findBySessionId(sessionId)
 
     if (!activeSession) {
+      // Xoá cache cũ nếu có (session đã bị revoke)
+      sessionCache.delete(sessionId)
       throw new ApiError(
         StatusCodes.UNAUTHORIZED,
         'Phiên đăng nhập đã bị thu hồi hoặc hết hạn. Vui lòng đăng nhập lại.'
@@ -191,6 +311,9 @@ const verifySession = async (req: Request, _res: Response, next: NextFunction): 
     if (String(activeSession.userId) !== req.jwtDecoded?._id) {
       throw new ApiError(StatusCodes.UNAUTHORIZED, 'Phiên đăng nhập không hợp lệ')
     }
+
+    // Lưu vào cache
+    cacheSession(sessionId, String(activeSession.userId))
 
     next()
   } catch (error) {
