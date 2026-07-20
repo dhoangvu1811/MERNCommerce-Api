@@ -19,6 +19,8 @@ export const env: EnvironmentVariables = {
   LOCAL_DEV_APP_PORT: Number(process.env.LOCAL_DEV_APP_PORT) || 8017,
   BUILD_MODE: (process.env.BUILD_MODE as 'dev' | 'production') || 'dev',
   AUTHOR: process.env.AUTHOR || 'Developer',
+  SWAGGER_USER: process.env.SWAGGER_USER || '',
+  SWAGGER_PASSWORD: process.env.SWAGGER_PASSWORD || '',
   RECOMMENDER_API_URL: process.env.RECOMMENDER_API_URL || 'http://localhost:8020',
   RECOMMENDER_REINDEX_ENABLED: process.env.RECOMMENDER_REINDEX_ENABLED || '',
   RECOMMENDER_REINDEX_SECRET: process.env.RECOMMENDER_REINDEX_SECRET || '',

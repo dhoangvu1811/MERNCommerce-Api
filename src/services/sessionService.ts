@@ -8,6 +8,7 @@ import ApiError from '~/utils/ApiError.js'
 import { sessionModel } from '~/models/sessionModel.js'
 import { userModel } from '~/models/userModel.js'
 import { userService } from './userService.js'
+import { invalidateSessionCache, invalidateUserSessionsCache } from '~/middlewares/authMiddleware.js'
 import type { PaginationInfo } from '~/types/common.types.js'
 import type {
   SessionStatus,
@@ -60,6 +61,8 @@ const revokeUserSession = async (sessionId: string): Promise<RevokeSessionRespon
       throw new ApiError(StatusCodes.INTERNAL_SERVER_ERROR, 'Không thể thu hồi phiên đăng nhập')
     }
 
+    invalidateSessionCache(sessionId)
+
     return {
       sessionId,
       message: 'Thu hồi phiên đăng nhập thành công. User sẽ bị logout trong vòng 5 phút'
@@ -84,6 +87,7 @@ const revokeAllUserSessions = async (userId: string): Promise<RevokeAllSessionsR
 
     // Revoke tất cả sessions của user - Prisma returns { count }
     const result = await sessionModel.revokeAllUserSessions(userIdNum)
+    invalidateUserSessionsCache(userId)
 
     return {
       userId,
@@ -283,6 +287,8 @@ const revokeMySession = async (userId: string, sessionId: string): Promise<Revok
     if (result === null) {
       throw new ApiError(StatusCodes.INTERNAL_SERVER_ERROR, 'Không thể thu hồi phiên đăng nhập')
     }
+
+    invalidateSessionCache(sessionId)
 
     return {
       sessionId,

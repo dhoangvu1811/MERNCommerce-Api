@@ -9,7 +9,21 @@ import { prisma } from '~/config/prisma.js'
 import { env } from '~/config/environment.js'
 
 let isRunning = false
-let intervalId: NodeJS.Timeout | null = null
+let isStarted = false
+let timeoutId: NodeJS.Timeout | null = null
+let consecutiveEmpty = 0
+
+/**
+ * Tính interval tiếp theo dựa trên số lần poll liên tiếp mà queue rỗng.
+ * Khi có dữ liệu → poll nhanh (base interval).
+ * Khi idle liên tục → tăng dần lên tối đa 5 phút, giúp Neon scale to zero.
+ */
+const getNextPollDelay = (): number => {
+  if (consecutiveEmpty === 0) return env.OUTBOX_POLL_INTERVAL_MS
+
+  // Exponential backoff: base * 2^n, capped tại 5 phút (300_000ms)
+  return Math.min(env.OUTBOX_POLL_INTERVAL_MS * Math.pow(2, consecutiveEmpty), 300_000)
+}
 
 /**
  * Tính toán thời gian retry backoff
@@ -49,7 +63,6 @@ export const processBatch = async (): Promise<void> => {
 
     if (!webhookUrl) {
       console.warn('[OutboxProcessor] N8N_TELEGRAM_WEBHOOK_URL chưa được cấu hình. Bỏ qua batch.')
-      isRunning = false
 
       return
     }
@@ -57,7 +70,7 @@ export const processBatch = async (): Promise<void> => {
     // 1) Lấy các bản ghi PENDING, FAILED cần retry, hoặc PROCESSING bị stuck
     const now = new Date()
     const staleThreshold = new Date(now.getTime() - 10 * 60 * 1000) // 10 phút trước
-    
+
     const records = await prisma.webhookOutbox.findMany({
       where: {
         OR: [
@@ -77,10 +90,13 @@ export const processBatch = async (): Promise<void> => {
     })
 
     if (records.length === 0) {
-      isRunning = false
-      
+      consecutiveEmpty++
+
       return
     }
+
+    // Có dữ liệu → reset backoff counter
+    consecutiveEmpty = 0
 
     console.log(`[OutboxProcessor] Tìm thấy ${records.length} outbox events để xử lý.`)
 
@@ -88,7 +104,7 @@ export const processBatch = async (): Promise<void> => {
     // Thêm filter status để tránh race condition khi nhiều instances
     const recordIds = records.map(r => r.id)
     const updateResult = await prisma.webhookOutbox.updateMany({
-      where: { 
+      where: {
         id: { in: recordIds },
         status: { in: [OutboxStatus.PENDING, OutboxStatus.FAILED, OutboxStatus.PROCESSING] }
       },
@@ -97,15 +113,17 @@ export const processBatch = async (): Promise<void> => {
 
     // Log nếu có records không được claim (đã bị instance khác xử lý)
     if (updateResult.count < records.length) {
-      console.log(`[OutboxProcessor] Chỉ claim được ${updateResult.count}/${records.length} records (các records khác đã bị xử lý bởi instance khác).`)
+      console.log(
+        `[OutboxProcessor] Chỉ claim được ${updateResult.count}/${records.length} records (các records khác đã bị xử lý bởi instance khác).`
+      )
     }
 
     // 3) Xử lý từng bản ghi
     for (const record of records) {
-      try {
-        const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), env.OUTBOX_HTTP_TIMEOUT_MS)
+      const controller = new AbortController()
+      const requestTimeoutId = setTimeout(() => controller.abort(), env.OUTBOX_HTTP_TIMEOUT_MS)
 
+      try {
         const response = await fetch(webhookUrl, {
           method: 'POST',
           headers: {
@@ -122,8 +140,6 @@ export const processBatch = async (): Promise<void> => {
           }),
           signal: controller.signal
         })
-
-        clearTimeout(timeoutId)
 
         if (response.ok) {
           // Success -> Mark as SENT
@@ -171,6 +187,8 @@ export const processBatch = async (): Promise<void> => {
             }
           })
         }
+      } finally {
+        clearTimeout(requestTimeoutId)
       }
     }
   } catch (globalError) {
@@ -178,6 +196,21 @@ export const processBatch = async (): Promise<void> => {
   } finally {
     isRunning = false
   }
+}
+
+/**
+ * Lên lịch poll tiếp theo với intelligent backoff.
+ * Khi queue rỗng liên tiếp → tăng dần delay lên tối đa 5 phút,
+ * giúp Neon PostgreSQL scale to zero khi không có outbox event.
+ */
+const scheduleNextPoll = (delay = getNextPollDelay()): void => {
+  if (!isStarted) return
+
+  timeoutId = setTimeout(async () => {
+    timeoutId = null
+    await processBatch()
+    if (isStarted) scheduleNextPoll()
+  }, delay)
 }
 
 /**
@@ -190,28 +223,35 @@ export const startOutboxProcessor = (): void => {
     return
   }
 
-  if (intervalId) {
+  if (isStarted) {
     console.warn('[OutboxProcessor] Outbox processor đang chạy rồi.')
 
     return
   }
 
-  console.log(`⚙️ [OutboxProcessor] Khởi động outbox processor (interval: ${env.OUTBOX_POLL_INTERVAL_MS}ms)`)
+  if (!env.N8N_TELEGRAM_WEBHOOK_URL) {
+    console.warn('[OutboxProcessor] Không khởi động vì N8N_TELEGRAM_WEBHOOK_URL chưa được cấu hình.')
 
-  // Chạy ngay lập tức lần đầu tiên
-  processBatch()
+    return
+  }
 
-  // Thiết lập interval
-  intervalId = setInterval(processBatch, env.OUTBOX_POLL_INTERVAL_MS)
+  console.log(
+    `⚙️ [OutboxProcessor] Khởi động outbox processor (base interval: ${env.OUTBOX_POLL_INTERVAL_MS}ms, intelligent backoff enabled)`
+  )
+  isStarted = true
+  scheduleNextPoll(0)
 }
 
 /**
  * Tắt Outbox Processor
  */
 export const stopOutboxProcessor = (): void => {
-  if (intervalId) {
-    clearInterval(intervalId)
-    intervalId = null
-    console.log('🛑 [OutboxProcessor] Đã dừng outbox processor.')
+  isStarted = false
+
+  if (timeoutId) {
+    clearTimeout(timeoutId)
+    timeoutId = null
   }
+
+  console.log('🛑 [OutboxProcessor] Đã dừng outbox processor.')
 }

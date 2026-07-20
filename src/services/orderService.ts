@@ -11,7 +11,6 @@ import ApiError from '~/utils/ApiError.js'
 import { orderModel, type OrderWithRelations } from '~/models/orderModel.js'
 import { productModel } from '~/models/productModel.js'
 import { voucherModel } from '~/models/voucherModel.js'
-import { userModel } from '~/models/userModel.js'
 import { notificationService } from '~/services/notificationService.js'
 import { ghnService } from '~/services/ghnService.js'
 import { emitToUser, emitToAdmin, SOCKET_EVENTS } from '~/config/socket.js'
@@ -483,11 +482,12 @@ const create = async (userId: string, payload: CreateOrderPayload): Promise<Orde
       throw new ApiError(StatusCodes.INTERNAL_SERVER_ERROR, 'Lỗi khi tạo đơn hàng')
     }
 
+    invalidateDashboardCache()
+
     const orderResult = mapOrderToApi(fullOrder)
-    const adminOrderMessage =
-      `Đơn hàng mới #${orderResult.orderCode} từ ${
-        orderResult.user?.name || orderResult.user?.email || 'Khách hàng'
-      } - ${orderResult.items.length} sản phẩm`
+    const adminOrderMessage = `Đơn hàng mới #${orderResult.orderCode} từ ${
+      orderResult.user?.name || orderResult.user?.email || 'Khách hàng'
+    } - ${orderResult.items.length} sản phẩm`
 
     // Side-effect realtime là best-effort, không được làm fail luồng tạo đơn đã thành công.
     try {
@@ -595,9 +595,32 @@ const adminGetOrders = async (
 }
 
 /**
+ * In-memory cache cho dashboard summary.
+ * TTL 60 giây — giảm 11 DB queries mỗi lần admin refresh.
+ * Các order mutation invalidate cache để socket refetch luôn nhận dữ liệu mới.
+ */
+const DASHBOARD_CACHE_TTL_MS = 60_000
+
+interface DashboardCache {
+  data: AdminOrderDashboardSummary
+  cachedAt: number
+}
+
+let dashboardCache: DashboardCache | null = null
+
+export const invalidateDashboardCache = (): void => {
+  dashboardCache = null
+}
+
+/**
  * Admin: Lấy dữ liệu tổng hợp dashboard đơn hàng
  */
 const adminGetDashboardSummary = async (): Promise<AdminOrderDashboardSummary> => {
+  // Trả cache nếu còn hạn
+  if (dashboardCache && Date.now() - dashboardCache.cachedAt < DASHBOARD_CACHE_TTL_MS) {
+    return dashboardCache.data
+  }
+
   try {
     const now = new Date()
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
@@ -720,7 +743,7 @@ const adminGetDashboardSummary = async (): Promise<AdminOrderDashboardSummary> =
       }
     }
 
-    return {
+    const result: AdminOrderDashboardSummary = {
       users: {
         totalUsers: Number(totalUsers),
         activeUsers: Number(activeUsers),
@@ -750,6 +773,11 @@ const adminGetDashboardSummary = async (): Promise<AdminOrderDashboardSummary> =
         }))
       }
     }
+
+    // Lưu vào cache
+    dashboardCache = { data: result, cachedAt: Date.now() }
+
+    return result
   } catch (error) {
     throw error
   }
@@ -811,6 +839,8 @@ const updateStatus = async (orderId: string, data: UpdateStatusData, adminId: st
     if (!updated) {
       throw new ApiError(StatusCodes.NOT_FOUND, 'Không tìm thấy đơn hàng để cập nhật')
     }
+
+    invalidateDashboardCache()
 
     // Audit log
     await orderModel.appendLog(orderIdNum, {
@@ -909,6 +939,8 @@ const updatePaymentStatus = async (orderId: string, data: UpdatePaymentStatusDat
       where: { id: latestPayment.id },
       data: { status: paymentStatus }
     })
+
+    invalidateDashboardCache()
 
     // Audit log
     await orderModel.appendLog(orderIdNum, {
@@ -1033,10 +1065,7 @@ const markPaid = async (orderId: string, adminId: string): Promise<Order> => {
         })
 
         if (orderUpdateResult.count === 0) {
-          throw new ApiError(
-            StatusCodes.CONFLICT,
-            'Trạng thái đơn hàng đã thay đổi trong lúc xác nhận thanh toán'
-          )
+          throw new ApiError(StatusCodes.CONFLICT, 'Trạng thái đơn hàng đã thay đổi trong lúc xác nhận thanh toán')
         }
       }
 
@@ -1048,9 +1077,7 @@ const markPaid = async (orderId: string, adminId: string): Promise<Order> => {
           order: {
             is: {
               status: {
-                notIn: isCOD
-                  ? [OrderStatus.CANCELLED]
-                  : [OrderStatus.CANCELLED, OrderStatus.DELIVERED]
+                notIn: isCOD ? [OrderStatus.CANCELLED] : [OrderStatus.CANCELLED, OrderStatus.DELIVERED]
               }
             }
           }
@@ -1068,6 +1095,8 @@ const markPaid = async (orderId: string, adminId: string): Promise<Order> => {
         )
       }
     })
+
+    invalidateDashboardCache()
 
     // Audit log
     await orderModel.appendLog(orderIdNum, {
@@ -1239,7 +1268,8 @@ const cancel = async (
             phone: order.shippingAddress?.phone || '',
             fullAddress: order.shippingAddress?.fullAddress || '',
             paymentMethod: latestPayment?.paymentMethod || '',
-            paymentStatus: currentPayment?.status === PaymentStatus.PAID ? PaymentStatus.REFUNDED : PaymentStatus.CANCELLED,
+            paymentStatus:
+              currentPayment?.status === PaymentStatus.PAID ? PaymentStatus.REFUNDED : PaymentStatus.CANCELLED,
             orderStatus: OrderStatus.CANCELLED,
             subtotal: Number(order.subtotal),
             discountAmount: Number(order.discountAmount),
@@ -1259,6 +1289,8 @@ const cancel = async (
         }
       })
     })
+
+    invalidateDashboardCache()
 
     // Audit log (dùng actualPaymentStatusBeforeCancel từ trong transaction, không phải stale read)
     await orderModel.appendLog(orderIdNum, {
@@ -1325,46 +1357,58 @@ const adminGetOrderLogs = async (orderId: string): Promise<OrderLogsResponse> =>
       throw new ApiError(StatusCodes.NOT_FOUND, 'Không tìm thấy đơn hàng')
     }
 
-    // Populate user info for each log
-    const logsWithUserInfo: LogWithUserInfo[] = await Promise.all(
-      (order.logs || []).map(async log => {
-        let performedBy: LogUserInfo | null = null
+    // Populate user info cho từng log — dùng batch load thay vì N+1 queries.
+    // 1 query findMany users (với include role) thay vì N×2 queries riêng lẻ.
+    const performerIds = [
+      ...new Set((order.logs || []).map(log => log.performedById).filter((id): id is number => id != null))
+    ]
 
-        if (log.performedById) {
-          try {
-            const user = await userModel.findOneById(log.performedById)
-            if (user) {
-              const roleName = await prisma.role.findUnique({
-                where: { id: user.roleId }
-              })
-              performedBy = {
-                _id: user.id,
-                email: user.email,
-                displayName: user.name || user.email,
-                role: roleName?.name || 'user'
-              }
+    const performerUsers =
+      performerIds.length > 0
+        ? await prisma.user.findMany({
+            where: { id: { in: performerIds } },
+            select: {
+              id: true,
+              email: true,
+              name: true,
+              roleId: true,
+              role: { select: { name: true } }
             }
-          } catch {
-            // Ignore user lookup errors
+          })
+        : []
+
+    const userMap = new Map(performerUsers.map(u => [u.id, u]))
+
+    const logsWithUserInfo: LogWithUserInfo[] = (order.logs || []).map(log => {
+      let performedBy: LogUserInfo | null = null
+
+      if (log.performedById) {
+        const user = userMap.get(log.performedById)
+        if (user) {
+          performedBy = {
+            _id: user.id,
+            email: user.email,
+            displayName: user.name || user.email,
+            role: user.role?.name || 'user'
           }
         }
+      }
 
-        return {
-          id: log.id,
-          action: log.action,
-          performedById: log.performedById,
-          performedByRole: (log.performedByRole || 'system') as any,
-          at: log.createdAt,
-          note: log.note || '',
-          fromStatus: log.fromStatus as OrderStatus | null,
-          toStatus: log.toStatus as OrderStatus | null,
-          fromPaymentStatus: log.fromPaymentStatus as PaymentStatus | null,
-          toPaymentStatus: log.toPaymentStatus as PaymentStatus | null,
-          meta: (log.meta as Record<string, unknown>) || {},
-          performedBy
-        }
-      })
-    )
+      return {
+        id: log.id,
+        action: log.action,
+        performedById: log.performedById,
+        performedByRole: (log.performedByRole || 'system') as any,
+        at: log.createdAt,
+        note: log.note || '',
+        fromStatus: log.fromStatus as OrderStatus | null,
+        toStatus: log.toStatus as OrderStatus | null,
+        fromPaymentStatus: log.fromPaymentStatus as PaymentStatus | null,
+        toPaymentStatus: log.toPaymentStatus as PaymentStatus | null,
+        meta: (log.meta as Record<string, unknown>) || {},
+        performedBy
+      }
+    })
 
     return {
       orderCode: order.orderCode,
@@ -1382,6 +1426,7 @@ export const orderService = {
   getDetails,
   adminGetOrders,
   adminGetDashboardSummary,
+  invalidateDashboardCache,
   updateStatus,
   updatePaymentStatus,
   markPaid,

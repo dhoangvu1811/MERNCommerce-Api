@@ -26,7 +26,17 @@ const globalForPrisma = globalThis as unknown as {
 }
 
 // Create pool if not exists (for singleton pattern)
-const pool = globalForPrisma.pool ?? new Pool({ connectionString })
+// max=3: đủ cho workload bình thường, tránh giữ quá nhiều connection trên Neon free.
+// idleTimeoutMillis=30_000: đóng connection nhàn rỗi sau 30s → Neon có thể scale to zero.
+// connectionTimeoutMillis=5_000: fail nhanh thay vì treo request.
+const pool =
+  globalForPrisma.pool ??
+  new Pool({
+    connectionString,
+    max: 3,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000
+  })
 
 // Create Prisma adapter
 const adapter = new PrismaPg(pool)
@@ -34,10 +44,8 @@ const adapter = new PrismaPg(pool)
 // Prisma v7: Use adapter for direct database connection
 export const prisma = globalForPrisma.prisma ?? new PrismaClient({ adapter })
 
-if (process.env.BUILD_MODE !== 'production') {
-  globalForPrisma.prisma = prisma
-  globalForPrisma.pool = pool
-}
+globalForPrisma.prisma = prisma
+globalForPrisma.pool = pool
 
 /**
  * Kết nối tới PostgreSQL

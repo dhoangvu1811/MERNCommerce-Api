@@ -116,15 +116,19 @@ const syncCart = async (userId: number, items: { productId: number; quantity: nu
   // Thu thập danh sách sản phẩm bị điều chỉnh số lượng do vượt tồn kho
   const adjustedItems: { productName: string; requestedQty: number; adjustedQty: number }[] = []
 
+  // Bước 1: Fetch tất cả products trong 1 query
+  const productIds = items.map(item => item.productId)
+  const products = await productModel.findByIds(productIds)
+  const productMap = new Map(products.map(p => [p.id, p]))
+
+  // Giữ thứ tự xử lý để các productId trùng nhau vẫn cộng dồn chính xác.
   for (const item of items) {
-    // Kiểm tra sản phẩm tồn tại và đang active
-    const product = await productModel.findOneById(item.productId)
-    if (!product || product.status !== 'active') continue // Bỏ qua sản phẩm không tồn tại hoặc inactive
+    const product = productMap.get(item.productId)
+    if (!product || product.status !== 'active') continue
 
     const existing = await cartModel.findItem(userId, item.productId)
 
     if (existing) {
-      // Cộng dồn số lượng guest vào server, giới hạn theo tồn kho
       const addedQty = existing.quantity + item.quantity
       const safeQty = Math.min(addedQty, product.stock)
 
@@ -138,7 +142,6 @@ const syncCart = async (userId: number, items: { productId: number; quantity: nu
 
       await cartModel.updateQuantity(userId, item.productId, safeQty)
     } else {
-      // Thêm mới, giới hạn theo tồn kho
       const safeQty = Math.min(item.quantity, product.stock)
 
       if (safeQty < item.quantity) {

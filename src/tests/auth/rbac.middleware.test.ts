@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import type { NextFunction, Request, Response } from 'express'
+import type { Request, Response } from 'express'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { StatusCodes } from 'http-status-codes'
 import { authMiddleware } from '~/middlewares/authMiddleware.js'
@@ -36,7 +36,7 @@ describe('authMiddleware.verifyAdmin (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await authMiddleware.verifyAdmin(req, res, next)
@@ -57,14 +57,14 @@ describe('authMiddleware.verifyAdmin (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await authMiddleware.verifyAdmin(req, res, next)
 
     // Assert
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.FORBIDDEN)
     expect(error.message).toContain('quản trị viên')
@@ -81,14 +81,14 @@ describe('authMiddleware.verifyAdmin (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await authMiddleware.verifyAdmin(req, res, next)
 
     // Assert
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.FORBIDDEN)
   })
@@ -107,7 +107,7 @@ describe('authMiddleware.requirePermission (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await middleware(req, res, next)
@@ -129,7 +129,7 @@ describe('authMiddleware.requirePermission (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserPermission').mockResolvedValue(true)
 
@@ -154,7 +154,7 @@ describe('authMiddleware.requirePermission (P0)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserPermission').mockResolvedValue(false)
 
@@ -164,7 +164,7 @@ describe('authMiddleware.requirePermission (P0)', () => {
     // Assert
     expect(permissionModel.checkUserPermission).toHaveBeenCalledWith(10, 'manage_products')
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.FORBIDDEN)
     expect(error.message).toContain('manage_products')
@@ -177,14 +177,14 @@ describe('authMiddleware.requirePermission (P0)', () => {
       jwtDecoded: undefined
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await middleware(req, res, next)
 
     // Assert
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.UNAUTHORIZED)
   })
@@ -203,7 +203,7 @@ describe('authMiddleware.requireAnyPermission (P1)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await middleware(req, res, next)
@@ -225,7 +225,7 @@ describe('authMiddleware.requireAnyPermission (P1)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserAnyPermission').mockResolvedValue(true)
 
@@ -250,7 +250,7 @@ describe('authMiddleware.requireAnyPermission (P1)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserAnyPermission').mockResolvedValue(false)
 
@@ -259,7 +259,7 @@ describe('authMiddleware.requireAnyPermission (P1)', () => {
 
     // Assert
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.FORBIDDEN)
   })
@@ -278,7 +278,7 @@ describe('authMiddleware.requireAllPermissions (P2)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     // Act
     await middleware(req, res, next)
@@ -300,7 +300,7 @@ describe('authMiddleware.requireAllPermissions (P2)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserAllPermissions').mockResolvedValue(true)
 
@@ -325,7 +325,7 @@ describe('authMiddleware.requireAllPermissions (P2)', () => {
       } as any
     })
     const res = makeResponse()
-    const next = vi.fn() as NextFunction
+    const next = vi.fn()
 
     vi.spyOn(permissionModel, 'checkUserAllPermissions').mockResolvedValue(false)
 
@@ -334,7 +334,7 @@ describe('authMiddleware.requireAllPermissions (P2)', () => {
 
     // Assert
     expect(next).toHaveBeenCalledTimes(1)
-    const error = next.mock.calls[0][0]
+    const error = next.mock.calls[0]![0]
     expect(error).toBeDefined()
     expect(error.statusCode).toBe(StatusCodes.FORBIDDEN)
   })

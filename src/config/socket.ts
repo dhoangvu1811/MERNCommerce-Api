@@ -83,7 +83,7 @@ export const initSocket = (httpServer: HttpServer): SocketServer => {
           : WHITELIST_DOMAINS,
       credentials: true
     },
-    transports: ['websocket', 'polling']
+    transports: ['websocket']
   })
 
   // ── Auth middleware ─────────────────────────

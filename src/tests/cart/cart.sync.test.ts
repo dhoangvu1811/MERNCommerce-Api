@@ -24,10 +24,10 @@ describe('cartService.syncCart (Deep Logic - Cart Merging & Stock Adjustments)',
     const guestItems = [{ productId: 99, quantity: 2 }]
     const existingServerItem = { id: 1, userId: 10, productId: 99, quantity: 1 }
 
-    vi.spyOn(productModel, 'findOneById').mockResolvedValue(mockProduct as any)
+    vi.spyOn(productModel, 'findByIds').mockResolvedValue([mockProduct] as any)
     vi.spyOn(cartModel, 'findItem').mockResolvedValue(existingServerItem as any)
     vi.spyOn(cartModel, 'updateQuantity').mockResolvedValue(null as any)
-    
+
     // getMyCart mock
     vi.spyOn(cartModel, 'getCartByUserId').mockResolvedValue([
       {
@@ -54,7 +54,7 @@ describe('cartService.syncCart (Deep Logic - Cart Merging & Stock Adjustments)',
     const guestItems = [{ productId: 99, quantity: 4 }]
     const existingServerItem = { id: 1, userId: 10, productId: 99, quantity: 2 }
 
-    vi.spyOn(productModel, 'findOneById').mockResolvedValue(mockProduct as any)
+    vi.spyOn(productModel, 'findByIds').mockResolvedValue([mockProduct] as any)
     vi.spyOn(cartModel, 'findItem').mockResolvedValue(existingServerItem as any)
     vi.spyOn(cartModel, 'updateQuantity').mockResolvedValue(null as any)
 
@@ -85,7 +85,7 @@ describe('cartService.syncCart (Deep Logic - Cart Merging & Stock Adjustments)',
     // Arrange: Server has no items. Guest has 10 items of a product with stock 5.
     const guestItems = [{ productId: 99, quantity: 10 }]
 
-    vi.spyOn(productModel, 'findOneById').mockResolvedValue(mockProduct as any)
+    vi.spyOn(productModel, 'findByIds').mockResolvedValue([mockProduct] as any)
     vi.spyOn(cartModel, 'findItem').mockResolvedValue(null) // New item
     vi.spyOn(cartModel, 'upsertItem').mockResolvedValue(null as any)
 
@@ -104,15 +104,15 @@ describe('cartService.syncCart (Deep Logic - Cart Merging & Stock Adjustments)',
 
     // Assert
     expect(cartModel.upsertItem).toHaveBeenCalledWith({ userId: 10, productId: 99, quantity: 5 })
-    expect(result.adjustedItems[0].requestedQty).toBe(10)
-    expect(result.adjustedItems[0].adjustedQty).toBe(5)
+    expect(result.adjustedItems[0]?.requestedQty).toBe(10)
+    expect(result.adjustedItems[0]?.adjustedQty).toBe(5)
   })
 
   test('CRT-SNC-EG-002 should ignore non-existent or inactive products during sync', async () => {
     const guestItems = [{ productId: 99, quantity: 2 }]
 
     // Product is inactive
-    vi.spyOn(productModel, 'findOneById').mockResolvedValue({ ...mockProduct, status: 'inactive' } as any)
+    vi.spyOn(productModel, 'findByIds').mockResolvedValue([{ ...mockProduct, status: 'inactive' }] as any)
     vi.spyOn(cartModel, 'findItem').mockResolvedValue(null)
     vi.spyOn(cartModel, 'updateQuantity').mockResolvedValue(null as any)
     vi.spyOn(cartModel, 'upsertItem').mockResolvedValue(null as any)
@@ -125,5 +125,25 @@ describe('cartService.syncCart (Deep Logic - Cart Merging & Stock Adjustments)',
     expect(cartModel.updateQuantity).not.toHaveBeenCalled()
     expect(cartModel.upsertItem).not.toHaveBeenCalled()
     expect(result.items.length).toBe(0)
+  })
+
+  test('should process duplicate product IDs sequentially so quantities are not lost', async () => {
+    const guestItems = [
+      { productId: 99, quantity: 2 },
+      { productId: 99, quantity: 3 }
+    ]
+
+    vi.spyOn(productModel, 'findByIds').mockResolvedValue([mockProduct] as any)
+    vi.spyOn(cartModel, 'findItem')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 1, userId: 10, productId: 99, quantity: 2 } as any)
+    vi.spyOn(cartModel, 'upsertItem').mockResolvedValue(null as any)
+    vi.spyOn(cartModel, 'updateQuantity').mockResolvedValue(null as any)
+    vi.spyOn(cartModel, 'getCartByUserId').mockResolvedValue([])
+
+    await cartService.syncCart(10, guestItems)
+
+    expect(cartModel.upsertItem).toHaveBeenCalledWith({ userId: 10, productId: 99, quantity: 2 })
+    expect(cartModel.updateQuantity).toHaveBeenCalledWith(10, 99, 5)
   })
 })

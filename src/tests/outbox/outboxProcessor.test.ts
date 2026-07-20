@@ -45,10 +45,10 @@ describe('outboxProcessor', () => {
 
     vi.spyOn(prisma.webhookOutbox, 'findMany').mockResolvedValue([dummyRecord as any])
     vi.spyOn(prisma.webhookOutbox, 'updateMany').mockResolvedValue({ count: 1 })
-    
+
     // Mock update cho SENT
     const updateSpy = vi.spyOn(prisma.webhookOutbox, 'update').mockResolvedValue(dummyRecord as any)
-    
+
     // Mock fetch OK
     fetchMock.mockResolvedValue({
       ok: true,
@@ -62,24 +62,29 @@ describe('outboxProcessor', () => {
     // Assert
     expect(prisma.webhookOutbox.findMany).toHaveBeenCalledTimes(1)
     expect(prisma.webhookOutbox.updateMany).toHaveBeenCalledWith({
-      where: { 
+      where: {
         id: { in: ['mock-uuid-1'] },
         status: { in: [OutboxStatus.PENDING, OutboxStatus.FAILED, OutboxStatus.PROCESSING] }
       },
       data: { status: OutboxStatus.PROCESSING }
     })
-    
-    expect(fetchMock).toHaveBeenCalledWith('http://test-webhook.local', expect.objectContaining({
-      method: 'POST',
-      headers: expect.objectContaining({
-        'Idempotency-Key': 'mock-uuid-1'
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test-webhook.local',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'Idempotency-Key': 'mock-uuid-1'
+        })
       })
-    }))
-    
-    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'mock-uuid-1' },
-      data: expect.objectContaining({ status: OutboxStatus.SENT })
-    }))
+    )
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'mock-uuid-1' },
+        data: expect.objectContaining({ status: OutboxStatus.SENT })
+      })
+    )
   })
 
   test('should increase retryCount and set FAILED with nextRetryAt when webhook fails', async () => {
@@ -99,7 +104,7 @@ describe('outboxProcessor', () => {
     vi.spyOn(prisma.webhookOutbox, 'findMany').mockResolvedValue([dummyRecord as any])
     vi.spyOn(prisma.webhookOutbox, 'updateMany').mockResolvedValue({ count: 1 })
     const updateSpy = vi.spyOn(prisma.webhookOutbox, 'update').mockResolvedValue(dummyRecord as any)
-    
+
     // Mock fetch error 500
     fetchMock.mockResolvedValue({
       ok: false,
@@ -111,17 +116,19 @@ describe('outboxProcessor', () => {
     await processBatch()
 
     // Assert
-    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'mock-uuid-2' },
-      data: expect.objectContaining({ 
-        status: OutboxStatus.FAILED,
-        retryCount: 1,
-        lastError: 'HTTP 500: Internal Server Error'
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'mock-uuid-2' },
+        data: expect.objectContaining({
+          status: OutboxStatus.FAILED,
+          retryCount: 1,
+          lastError: 'HTTP 500: Internal Server Error'
+        })
       })
-    }))
-    
+    )
+
     // Check if nextRetryAt was set
-    const updateCallArg = updateSpy.mock.calls[0][0]
+    const updateCallArg = updateSpy.mock.calls[0]![0]
     expect(updateCallArg.data.nextRetryAt).toBeInstanceOf(Date)
   })
 
@@ -143,7 +150,7 @@ describe('outboxProcessor', () => {
     vi.spyOn(prisma.webhookOutbox, 'findMany').mockResolvedValue([dummyRecord as any])
     vi.spyOn(prisma.webhookOutbox, 'updateMany').mockResolvedValue({ count: 1 })
     const updateSpy = vi.spyOn(prisma.webhookOutbox, 'update').mockResolvedValue(dummyRecord as any)
-    
+
     // Mock fetch throwing network error
     fetchMock.mockRejectedValue(new Error('Network disconnected'))
 
@@ -151,23 +158,25 @@ describe('outboxProcessor', () => {
     await processBatch()
 
     // Assert
-    expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'mock-uuid-3' },
-      data: expect.objectContaining({ 
-        status: OutboxStatus.FAILED,
-        retryCount: 5,
-        nextRetryAt: null // Permanently failed
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'mock-uuid-3' },
+        data: expect.objectContaining({
+          status: OutboxStatus.FAILED,
+          retryCount: 5,
+          nextRetryAt: null // Permanently failed
+        })
       })
-    }))
-    
-    const updateCallArg = updateSpy.mock.calls[0][0]
+    )
+
+    const updateCallArg = updateSpy.mock.calls[0]![0]
     expect(updateCallArg.data.lastError).toContain('Max retries exceeded')
   })
 
   test('should pick up stale PROCESSING records (stuck recovery)', async () => {
     // Arrange
     vi.spyOn(prisma.webhookOutbox, 'findMany').mockResolvedValue([])
-    
+
     // Act
     await processBatch()
 
@@ -175,26 +184,26 @@ describe('outboxProcessor', () => {
     // Check that findMany OR clause contains the stale PROCESSING check
     const findManyCallArg = (prisma.webhookOutbox.findMany as any).mock.calls[0][0]
     const orClause = findManyCallArg.where.OR
-    
-    const hasStaleCheck = orClause.some((condition: any) => 
-      condition.status === OutboxStatus.PROCESSING && condition.updatedAt?.lte
+
+    const hasStaleCheck = orClause.some(
+      (condition: any) => condition.status === OutboxStatus.PROCESSING && condition.updatedAt?.lte
     )
-    
+
     expect(hasStaleCheck).toBe(true)
   })
 
   test('should not process if webhook URL is not configured', async () => {
     // Override environment for this test only
     vi.mocked(env).N8N_TELEGRAM_WEBHOOK_URL = ''
-    
+
     const findManySpy = vi.spyOn(prisma.webhookOutbox, 'findMany')
-    
+
     // Act
     await processBatch()
-    
+
     // Assert
     expect(findManySpy).not.toHaveBeenCalled()
-    
+
     // Restore for other tests
     vi.mocked(env).N8N_TELEGRAM_WEBHOOK_URL = 'http://test-webhook.local'
   })

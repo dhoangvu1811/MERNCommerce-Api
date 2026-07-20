@@ -14,6 +14,7 @@ import { CloudinaryProvider } from '~/providers/CloudinaryProvider.js'
 import { WEBSITE_DOMAIN } from '~/utils/constants.js'
 import { env } from '~/config/environment.js'
 import { sessionModel } from '~/models/sessionModel.js'
+import { invalidateSessionCache } from '~/middlewares/authMiddleware.js'
 import ms from 'ms'
 import type { User, UserRole, UserStatus } from '~/types/user.types.js'
 
@@ -80,6 +81,7 @@ const logout = async (req: Request, res: Response, next: NextFunction): Promise<
     if (sessionId) {
       try {
         await sessionModel.logoutSession(sessionId)
+        invalidateSessionCache(sessionId)
       } catch (error) {
         // Log error nhưng vẫn tiếp tục xóa cookies
         if (env.BUILD_MODE === 'dev') {

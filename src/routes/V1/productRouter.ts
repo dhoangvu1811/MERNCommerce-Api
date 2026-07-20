@@ -20,7 +20,7 @@ RouterInstance.get('/details/:identifier', productController.getDetails)
 RouterInstance.get('/getAll', productController.getProducts)
 RouterInstance.get(
   '/similar/:id',
-  (req, res, next) => {
+  (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
     res.setHeader('Pragma', 'no-cache')
     res.setHeader('Expires', '0')

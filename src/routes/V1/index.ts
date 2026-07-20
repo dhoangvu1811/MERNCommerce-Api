@@ -24,34 +24,44 @@ import { paymentRouter } from './paymentRouter.js'
 import { recommendationEventRouter } from './recommendationEventRouter.js'
 import { aiChatRouter } from './aiChatRouter.js'
 import { prisma } from '~/config/prisma.js'
+import { authMiddleware } from '~/middlewares/authMiddleware.js'
 
 const RouterInstance: Router = express.Router()
 
-/* Check APIs V1/status */
+/* Check APIs V1/status — lightweight ping, không query DB.
+ * Dùng cho Render healthCheckPath và UptimeRobot.
+ */
 RouterInstance.get('/status', (_req: Request, res: Response) => {
-  res.status(StatusCodes.OK).json({ message: 'APIs V1 are ready to use.' })
+  res.status(StatusCodes.OK).json({ code: StatusCodes.OK, message: 'APIs V1 are ready to use.' })
 })
 
-/* Health check endpoint với database ping */
-RouterInstance.get('/health', async (_req: Request, res: Response) => {
-  try {
-    // Kiểm tra kết nối PostgreSQL bằng query đơn giản
-    await prisma.$queryRaw`SELECT 1`
-    res.status(StatusCodes.OK).json({
-      code: StatusCodes.OK,
-      status: 'healthy',
-      database: 'connected',
-      timestamp: new Date().toISOString()
-    })
-  } catch {
-    res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
-      code: StatusCodes.SERVICE_UNAVAILABLE,
-      status: 'unhealthy',
-      database: 'disconnected',
-      timestamp: new Date().toISOString()
-    })
+/* Health check chi tiết với database ping — chỉ admin mới xem được.
+ * KHÔNG dùng endpoint này cho Render health check hay uptime monitor,
+ * vì mỗi lần gọi sẽ tạo thêm 1 round-trip đến Neon.
+ */
+RouterInstance.get(
+  '/health',
+  authMiddleware.verifyToken,
+  authMiddleware.verifyAdmin,
+  async (_req: Request, res: Response) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`
+      res.status(StatusCodes.OK).json({
+        code: StatusCodes.OK,
+        status: 'healthy',
+        database: 'connected',
+        timestamp: new Date().toISOString()
+      })
+    } catch {
+      res.status(StatusCodes.SERVICE_UNAVAILABLE).json({
+        code: StatusCodes.SERVICE_UNAVAILABLE,
+        status: 'unhealthy',
+        database: 'disconnected',
+        timestamp: new Date().toISOString()
+      })
+    }
   }
-})
+)
 
 /* Category APIs */
 RouterInstance.use('/categories', categoryRouter)

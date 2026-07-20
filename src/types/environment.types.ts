@@ -21,6 +21,8 @@ export interface EnvironmentConfig {
   LOCAL_DEV_APP_PORT: number
   BUILD_MODE: BuildMode
   AUTHOR: string
+  SWAGGER_USER: string
+  SWAGGER_PASSWORD: string
   RECOMMENDER_API_URL: string
   RECOMMENDER_REINDEX_ENABLED: string
   RECOMMENDER_REINDEX_SECRET: string

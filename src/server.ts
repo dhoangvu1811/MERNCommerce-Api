@@ -25,9 +25,16 @@ import '~/providers/passport.js'
 const START_SERVER = (): void => {
   const app = express()
 
-  // Fix cái vụ Cache from disk của ExpressJS
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.set('Cache-Control', 'no-store')
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const isCacheablePublicGet =
+      req.method === 'GET' &&
+      (req.path === '/V1/status' ||
+        req.path === '/V1/categories' ||
+        req.path.startsWith('/V1/categories/') ||
+        req.path === '/V1/products/getAll' ||
+        req.path.startsWith('/V1/products/details/'))
+
+    res.set('Cache-Control', isCacheablePublicGet ? 'public, max-age=30, stale-while-revalidate=60' : 'no-store')
     next()
   })
 
@@ -46,19 +53,21 @@ const START_SERVER = (): void => {
       import('express-basic-auth').then(basicAuthModule => {
         const basicAuth = basicAuthModule.default
         const swaggerMiddleware = [swaggerUi.default.serve, swaggerUi.default.setup(generateOpenApiDocument())]
-        
-        if (env.BUILD_MODE === 'production') {
+
+        if (env.BUILD_MODE === 'production' && env.SWAGGER_USER && env.SWAGGER_PASSWORD) {
           app.use(
             '/api-docs',
             basicAuth({
-              users: { 'admin': '123456' },
+              users: { [env.SWAGGER_USER]: env.SWAGGER_PASSWORD },
               challenge: true,
               realm: 'API Docs'
             }),
             ...swaggerMiddleware
           )
-        } else {
+        } else if (env.BUILD_MODE !== 'production') {
           app.use('/api-docs', ...swaggerMiddleware)
+        } else {
+          console.warn('[Swagger] API docs disabled because SWAGGER_USER or SWAGGER_PASSWORD is missing.')
         }
       })
     })
@@ -82,9 +91,7 @@ const START_SERVER = (): void => {
   if (env.BUILD_MODE === 'production') {
     const port = process.env.PORT ? parseInt(process.env.PORT) : 3000
     httpServer.listen(port, () => {
-      console.log(
-        `3. PRODUCTION Hello ${env.AUTHOR}, I am running at PORT: ${port}`
-      )
+      console.log(`3. PRODUCTION Hello ${env.AUTHOR}, I am running at PORT: ${port}`)
     })
   } else {
     // Môi trường Local dev
@@ -101,10 +108,10 @@ const START_SERVER = (): void => {
    */
   const gracefulShutdown = async (signal: string): Promise<void> => {
     console.log(`4. Server is shutting down... (${signal})`)
-    
+
     // Dừng processor trước để ngừng nhận batch mới
     stopOutboxProcessor()
-    
+
     try {
       await disconnectDB()
       console.log('5. Disconnected from PostgreSQL!')

@@ -7,8 +7,12 @@ import { env } from '~/config/environment.js'
 
 const DEBOUNCE_MS = 90_000
 const REINDEX_TIMEOUT_MS = 120_000
+const PER_PRODUCT_DEBOUNCE_MS = 10_000
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+// Per-product debounce: gom nhiều lần update sản phẩm trong 10s thành 1 batch request.
+let pendingProductIds: Set<number> = new Set()
+let perProductTimer: ReturnType<typeof setTimeout> | null = null
 
 const isEnabled = (): boolean => {
   return String(env.EMBEDDINGS_REINDEX_ENABLED || '').toLowerCase() === 'true'
@@ -58,7 +62,9 @@ const runReindex = async (productId?: number): Promise<void> => {
 }
 
 /**
- * Lên lịch reindex vector (debounce) cho full reindex, hoặc chạy ngay nếu có ID cụ thể.
+ * Lên lịch reindex vector (debounce) cho full reindex, hoặc debounce per-product.
+ * Per-product: gom nhiều lần update trong 10s thành 1 call với product ID đầu tiên.
+ * Full reindex: debounce 90s.
  * Không throw.
  */
 export const requestEmbeddingReindex = (productId?: number): void => {
@@ -66,14 +72,29 @@ export const requestEmbeddingReindex = (productId?: number): void => {
     return
   }
 
-  // Nếu truyền ID cụ thể, chạy ngay lập tức để cập nhật nhanh
-  // (Server Python đã có hàng đợi xử lý tuần tự nên không sợ quá tải)
+  // Nếu truyền ID cụ thể → dùng per-product debounce (10s) thay vì chạy ngay.
+  // Tránh gửi N HTTP requests khi bulk-update nhiều sản phẩm liên tiếp.
   if (productId) {
-    void runReindex(productId)
+    pendingProductIds.add(productId)
+
+    if (perProductTimer) {
+      clearTimeout(perProductTimer)
+    }
+
+    perProductTimer = setTimeout(() => {
+      const ids = [...pendingProductIds]
+      pendingProductIds = new Set()
+      perProductTimer = null
+      // Gửi request cho product đầu tiên (embedding service xử lý từng ID)
+      for (const id of ids) {
+        void runReindex(id)
+      }
+    }, PER_PRODUCT_DEBOUNCE_MS)
+
     return
   }
 
-  // Nếu không truyền ID (tức là cần full reindex), vẫn dùng debounce
+  // Không có ID → full reindex, dùng debounce 90s
   if (debounceTimer) {
     clearTimeout(debounceTimer)
   }
